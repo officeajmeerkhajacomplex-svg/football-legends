@@ -133,7 +133,7 @@ export function buildFootballScene(scene:Scene,state:MatchState):SceneActors{
  }
  const crowdBases=crowdMats.map((mat,i)=>{
   const base=MeshBuilder.CreateSphere("crowd-instance-base-"+i,{diameter:0.25,segments:5},scene);
-  base.material=mat;base.isVisible=false;return base;
+  base.material=mat;base.position.y=-100;base.scaling.setAll(0.01);return base;
  });
  let crowdIndex=0;
  for(const side of [-1,1]){
