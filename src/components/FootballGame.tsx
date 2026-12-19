@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Engine, Scene } from "@babylonjs/core";
 import { buildFootballScene, syncFootballScene } from "../game/scene";
 import {
@@ -9,11 +9,53 @@ import {
 interface Props { onExit:()=>void }
 const commandKeys:Record<string,MatchCommand>={j:"shoot",k:"pass",l:"through",e:"cross",q:"switch"," ":"touch"};
 
+interface TouchControlsProps {
+ onMove:(x:number,z:number)=>void;
+ onAction:(command:MatchCommand)=>void;
+ onSprint:(pressed:boolean)=>void;
+}
+function TouchControls({onMove,onAction,onSprint}:TouchControlsProps){
+ const [stick,setStick]=useState({x:0,y:0});
+ const pointerId=useRef<number|null>(null);
+ const update=(event:ReactPointerEvent<HTMLDivElement>)=>{
+  const rect=event.currentTarget.getBoundingClientRect();
+  let x=(event.clientX-(rect.left+rect.width/2))/(rect.width*0.36);
+  let z=-(event.clientY-(rect.top+rect.height/2))/(rect.height*0.36);
+  const magnitude=Math.hypot(x,z);
+  if(magnitude>1){x/=magnitude;z/=magnitude;}
+  setStick({x:x*34,y:-z*34});onMove(x,z);
+ };
+ const end=(event:ReactPointerEvent<HTMLDivElement>)=>{
+  if(pointerId.current!==event.pointerId)return;
+  pointerId.current=null;setStick({x:0,y:0});onMove(0,0);
+ };
+ return <div className="touch-controls">
+  <div className="joystick" onPointerDown={event=>{
+    event.preventDefault();pointerId.current=event.pointerId;event.currentTarget.setPointerCapture(event.pointerId);update(event);
+   }} onPointerMove={event=>{if(pointerId.current===event.pointerId)update(event);}}
+   onPointerUp={end} onPointerCancel={end}>
+   <div className="joystick-ring"><div className="joystick-knob" style={{transform:`translate(${stick.x}px,${stick.y}px)`}}/></div>
+   <small>MOVE</small>
+  </div>
+  <div className="touch-actions">
+   <button className="action-shot" onClick={()=>onAction("shoot")}>SHOT</button>
+   <button onClick={()=>onAction("pass")}>PASS</button>
+   <button onClick={()=>onAction("through")}>THRU</button>
+   <button onClick={()=>onAction("cross")}>CROSS</button>
+   <button onClick={()=>onAction("switch")}>SWAP</button>
+   <button className="action-sprint" onPointerDown={e=>{e.preventDefault();onSprint(true);}}
+    onPointerUp={e=>{e.preventDefault();onSprint(false);}}
+    onPointerCancel={()=>onSprint(false)} onPointerLeave={()=>onSprint(false)}>RUN</button>
+  </div>
+ </div>;
+}
+
 export function FootballGame({onExit}:Props){
  const canvasRef=useRef<HTMLCanvasElement>(null);
  const matchRef=useRef<MatchState>(createInitialMatch(180));
  const keysRef=useRef(new Set<string>());
  const commandsRef=useRef<MatchCommand[]>([]);
+ const touchRef=useRef({x:0,z:0,sprint:false});
  const pausedRef=useRef(false);
  const [hud,setHud]=useState({home:0,away:0,clock:"00:00",phase:"live",active:"PLAYER 10",paused:false});
 
@@ -30,19 +72,23 @@ export function FootballGame({onExit}:Props){
    keysRef.current.add(key);
   };
   const onKeyUp=(event:KeyboardEvent)=>keysRef.current.delete(event.key.toLowerCase());
+  const clearInput=()=>{
+   keysRef.current.clear();touchRef.current={x:0,z:0,sprint:false};
+  };
   const resize=()=>engine.resize();
-  window.addEventListener("keydown",onKeyDown);window.addEventListener("keyup",onKeyUp);window.addEventListener("resize",resize);
+  window.addEventListener("keydown",onKeyDown);window.addEventListener("keyup",onKeyUp);
+  window.addEventListener("resize",resize);window.addEventListener("blur",clearInput);
 
   engine.runRenderLoop(()=>{
    const now=performance.now(),frame=Math.min(0.05,(now-last)/1000);last=now;
    if(!pausedRef.current&&state.phase!=="finished"){
     accumulator+=frame;
     while(accumulator>=FIXED_DT){
-     const keys=keysRef.current;
+     const keys=keysRef.current,touch=touchRef.current;
      const controls={
-      x:(keys.has("d")?1:0)-(keys.has("a")?1:0),
-      z:(keys.has("w")?1:0)-(keys.has("s")?1:0),
-      sprint:keys.has("shift")
+      x:Math.max(-1,Math.min(1,(keys.has("d")?1:0)-(keys.has("a")?1:0)+touch.x)),
+      z:Math.max(-1,Math.min(1,(keys.has("w")?1:0)-(keys.has("s")?1:0)+touch.z)),
+      sprint:keys.has("shift")||touch.sprint
      };
      if(commandsRef.current.length)applyCommand(state,commandsRef.current.shift()!);
      stepMatch(state,controls,FIXED_DT);accumulator-=FIXED_DT;hudElapsed+=FIXED_DT;
@@ -58,13 +104,13 @@ export function FootballGame({onExit}:Props){
   return ()=>{
    engine.stopRenderLoop();window.removeEventListener("keydown",onKeyDown);
    window.removeEventListener("keyup",onKeyUp);window.removeEventListener("resize",resize);
-   scene.dispose();engine.dispose();
+   window.removeEventListener("blur",clearInput);scene.dispose();engine.dispose();
   };
  },[]);
 
  const reset=()=>{
   Object.assign(matchRef.current,createInitialMatch(180));pausedRef.current=false;
-  keysRef.current.clear();commandsRef.current=[];
+  keysRef.current.clear();commandsRef.current=[];touchRef.current={x:0,z:0,sprint:false};
   setHud({home:0,away:0,clock:"00:00",phase:"live",active:"PLAYER 10",paused:false});
  };
  const phaseText=hud.phase==="goal"?matchRef.current.goalMessage:hud.phase==="finished"?"FULL TIME":hud.paused?"MATCH PAUSED":"LIVE MATCH";
@@ -89,5 +135,10 @@ export function FootballGame({onExit}:Props){
   </div>}
   <div className="state">● {phaseText}<small>CONTROLLED PLAYER · {hud.active}</small></div>
   <div className="help"><b>W A S D</b> MOVE <b>SHIFT</b> SPRINT <b>J</b> SHOOT <b>K</b> PASS <b>L</b> THROUGH <b>E</b> CROSS <b>Q</b> SWITCH</div>
+  <TouchControls
+   onMove={(x,z)=>{touchRef.current.x=x;touchRef.current.z=z;}}
+   onAction={command=>commandsRef.current.push(command)}
+   onSprint={pressed=>{touchRef.current.sprint=pressed;}}
+  />
  </main>;
 }
