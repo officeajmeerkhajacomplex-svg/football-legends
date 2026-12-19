@@ -13,7 +13,7 @@ export interface MatchStats {
 export interface MatchState {
   players:PlayerState[]; ball:BallState; activePlayerId:number; phase:MatchPhase;
   time:number; duration:number; goalPause:number; stats:MatchStats;
-  lastTouch:TeamId|null; goalMessage:string;
+  lastTouch:TeamId|null; possessorId:number|null; goalMessage:string;
 }
 export interface Controls { x:number; z:number; sprint:boolean }
 export type MatchCommand="shoot"|"pass"|"through"|"cross"|"touch"|"switch";
@@ -36,7 +36,7 @@ export function createInitialMatch(duration=180):MatchState{
   formation.forEach((_,i)=>{
    const home=homePosition(team,i);
    players.push({id:team*11+i,team,number:i===0?1:i+4,role:i===0?"GK":i<5?"DEF":i<9?"MID":"ATT",
-    position:{...home},velocity:{x:0,z:0},home,facing:team===0?Math.PI:0,stamina:100});
+    position:{...home},velocity:{x:0,z:0},home,facing:team===0?0:Math.PI,stamina:100});
   });
  }
  // Place the selected attacker near the opening kickoff so the first touch is playable.
@@ -46,7 +46,7 @@ export function createInitialMatch(duration=180):MatchState{
  return {players,ball:{position:{x:0,z:0},height:0.22,velocity:{x:0,z:0},verticalVelocity:0},
   activePlayerId:9,phase:"live",time:0,duration,goalPause:0,
   stats:{goals:[0,0],shots:[0,0],passes:[0,0],saves:[0,0],possession:[0,0]},
-  lastTouch:null,goalMessage:""};
+  lastTouch:null,possessorId:null,goalMessage:""};
 }
 export function getActivePlayer(s:MatchState):PlayerState{
  return s.players.find(p=>p.id===s.activePlayerId)??s.players[9];
@@ -62,11 +62,16 @@ export function applyCommand(s:MatchState,command:MatchCommand):void{
  const player=getActivePlayer(s),distance=length(subtract(s.ball.position,player.position));
  if(command==="switch"){switchPlayer(s);return;}
  if(command==="touch"){
-  if(distance<3.2){const aim=normalize({x:s.ball.position.x-player.position.x,z:s.ball.position.z-player.position.z+0.4});
-   s.ball.velocity.x+=aim.x*2.8;s.ball.velocity.z+=aim.z*2.8;s.lastTouch=0;}
+  if(distance<3.2){
+   const aim=normalize({x:s.ball.position.x-player.position.x,z:s.ball.position.z-player.position.z+0.4});
+   s.ball.velocity.x+=aim.x*2.8;s.ball.velocity.z+=aim.z*2.8;
+   s.lastTouch=player.team;s.possessorId=player.id;
+  }
   return;
  }
- if(distance>3.3||s.ball.height>1.1)return;
+ const hasControl=s.possessorId===player.id;
+ if(distance>(hasControl?4.5:2.7)||s.ball.height>1.1)return;
+ s.possessorId=null;
  let direction=normalize({x:-s.ball.position.x*0.12,z:1}),power=0;
  if(command==="shoot"){power=22;s.ball.verticalVelocity=3.3;s.stats.shots[0]++;}
  else{
@@ -97,6 +102,8 @@ function updateAi(s:MatchState,dt:number):void{
   if(p.role==="GK"){
    target={x:clamp(ball.x*0.36,-3.2,3.2),z:ownGoalZ+sign*2.8};
    if(Math.abs(ball.z-ownGoalZ)<19)target.x=clamp(ball.x*0.56,-4.2,4.2);
+  }else if(s.possessorId===p.id){
+   target={x:clamp(p.position.x*0.72,-15,15),z:clamp(p.position.z+sign*7,-PITCH.halfL+3,PITCH.halfL-3)};
   }else{
    const teammates=s.players.filter(q=>q.team===p.team&&q.role!=="GK");
    const nearest=teammates.reduce((best,q)=>length(subtract(q.position,ball))<length(subtract(best.position,ball))?q:best);
@@ -130,20 +137,76 @@ function updateContacts(s:MatchState,dt:number):void{
  const b=s.ball;
  for(const p of s.players){
   const dx=b.position.x-p.position.x,dz=b.position.z-p.position.z,distance=Math.hypot(dx,dz);
-  if(distance<0.78&&b.height<0.8){
-   const n=distance>0.001?{x:dx/distance,z:dz/distance}:{x:0,z:p.team===0?1:-1};
-   if(p.id===s.activePlayerId&&p.team===0&&length(p.velocity)>0.45&&Math.hypot(b.velocity.x,b.velocity.z)<10){
-    b.velocity.x+=(n.x*4.2+p.velocity.x*0.5)*dt*9;b.velocity.z+=(n.z*4.2+p.velocity.z*0.5)*dt*9;
-   }else{b.velocity.x+=n.x*1.2*dt*12;b.velocity.z+=n.z*1.2*dt*12;}
-   s.lastTouch=p.team;
+  if(distance<0.86&&b.height<0.85){
+   const speed=Math.hypot(b.velocity.x,b.velocity.z);
+   if(s.possessorId===null&&speed<8.5){
+    s.possessorId=p.id;s.lastTouch=p.team;
+   }else if(s.possessorId!==p.id&&speed>3.5){
+    const n=distance>0.001?{x:dx/distance,z:dz/distance}:{x:0,z:p.team===0?1:-1};
+    b.velocity.x+=n.x*1.1*dt*12;b.velocity.z+=n.z*1.1*dt*12;
+   }
+  }
+ }
+ if(s.possessorId!==null){
+  const owner=s.players.find(p=>p.id===s.possessorId);
+  if(!owner||Math.hypot(b.position.x-owner.position.x,b.position.z-owner.position.z)>2.2||b.height>1.1)s.possessorId=null;
+ }
+}
+
+function updateDribble(s:MatchState,dt:number):void{
+ if(s.possessorId===null)return;
+ const owner=s.players.find(p=>p.id===s.possessorId);
+ if(!owner){s.possessorId=null;return;}
+ const target={
+  x:owner.position.x+Math.sin(owner.facing)*0.72,
+  z:owner.position.z+Math.cos(owner.facing)*0.72
+ };
+ const dx=target.x-s.ball.position.x,dz=target.z-s.ball.position.z;
+ s.ball.velocity.x+=(dx*17-s.ball.velocity.x*5.2)*dt;
+ s.ball.velocity.z+=(dz*17-s.ball.velocity.z*5.2)*dt;
+ const maxSpeed=Math.max(3.2,Math.hypot(owner.velocity.x,owner.velocity.z)+2.2);
+ const speed=Math.hypot(s.ball.velocity.x,s.ball.velocity.z);
+ if(speed>maxSpeed){s.ball.velocity.x=s.ball.velocity.x/speed*maxSpeed;s.ball.velocity.z=s.ball.velocity.z/speed*maxSpeed;}
+ s.ball.height=0.22;s.ball.verticalVelocity=0;
+}
+
+function updateAiPossession(s:MatchState):void{
+ if(s.possessorId===null)return;
+ const carrier=s.players.find(p=>p.id===s.possessorId);
+ if(!carrier||carrier.id===s.activePlayerId&&carrier.team===0)return;
+ const sign=carrier.team===0?1:-1;
+ const goal={x:clamp(-s.ball.position.x*0.12,-2.8,2.8),z:sign*PITCH.halfL};
+ const toGoal=subtract(goal,s.ball.position),distance=length(toGoal);
+ if(distance<23&&Math.abs(s.ball.position.x)<15){
+  const aim=normalize(toGoal);
+  s.ball.velocity.x=aim.x*17;s.ball.velocity.z=aim.z*17;
+  s.ball.verticalVelocity=2.0;s.stats.shots[carrier.team]++;
+  s.lastTouch=carrier.team;s.possessorId=null;
+  return;
+ }
+ const defenders=s.players.filter(p=>p.team!==carrier.team&&p.role!=="GK");
+ const pressure=defenders.some(p=>length(subtract(p.position,carrier.position))<2.3);
+ if(pressure){
+  const teammate=s.players.filter(p=>p.team===carrier.team&&p.id!==carrier.id&&p.role!=="GK")
+   .filter(p=>(p.position.z-carrier.position.z)*sign>3)
+   .sort((a,b)=>length(subtract(a.position,carrier.position))-length(subtract(b.position,carrier.position)))[0];
+  if(teammate){
+   const aim=normalize(subtract(teammate.position,s.ball.position));
+   s.ball.velocity.x=aim.x*12;s.ball.velocity.z=aim.z*12;
+   s.ball.verticalVelocity=0.4;s.stats.passes[carrier.team]++;
+   s.lastTouch=carrier.team;s.possessorId=null;
   }
  }
 }
 function checkGoal(s:MatchState):void{
- const p=s.ball.position,crossed=Math.abs(p.z)>PITCH.halfL,inside=Math.abs(p.x)<PITCH.goalW/2-0.12,underBar=s.ball.height<PITCH.goalH-0.08;
+ const p=s.ball.position,radius=0.22;
+ const crossed=Math.abs(p.z)>PITCH.halfL+radius;
+ const inside=Math.abs(p.x)<PITCH.goalW/2-radius;
+ const underBar=s.ball.height+radius<PITCH.goalH;
  if(crossed&&inside&&underBar){
   const team:TeamId=p.z>0?0:1;s.stats.goals[team]++;s.phase="goal";s.goalPause=2.2;
-  s.goalMessage=team===0?"GOAL! NORTHSTAR FC":"GOAL! REDHAVEN UNITED";s.ball.velocity={x:0,z:0};
+  s.goalMessage=team===0?"GOAL! NORTHSTAR FC":"GOAL! REDHAVEN UNITED";
+  s.ball.velocity={x:0,z:0};s.possessorId=null;
  }else if(crossed){s.ball.position.z=Math.sign(p.z)*(PITCH.halfL-0.3);s.ball.velocity.z*=-0.45;}
 }
 export function stepMatch(s:MatchState,controls:Controls,dt=FIXED_DT):void{
@@ -152,7 +215,9 @@ export function stepMatch(s:MatchState,controls:Controls,dt=FIXED_DT):void{
   s.goalPause-=dt;
   if(s.goalPause<=0){
    s.phase="live";s.ball={position:{x:0,z:0},height:0.22,velocity:{x:0,z:0},verticalVelocity:0};
-   s.players.forEach(p=>{p.position={...p.home};p.velocity={x:0,z:0};});s.lastTouch=null;
+   s.players.forEach(p=>{p.position={...p.home};p.velocity={x:0,z:0};});
+   const kickoff=s.players.find(p=>p.id===9);if(kickoff){kickoff.position={x:-2,z:-1.5};kickoff.home={x:-2,z:-1.5};}
+   s.lastTouch=null;s.possessorId=null;
   }return;
  }
  s.time+=dt;if(s.time>=s.duration){s.time=s.duration;s.phase="finished";return;}
@@ -163,7 +228,7 @@ export function stepMatch(s:MatchState,controls:Controls,dt=FIXED_DT):void{
  active.position.x=clamp(active.position.x+active.velocity.x*dt,-PITCH.halfW+1.4,PITCH.halfW-1.4);
  active.position.z=clamp(active.position.z+active.velocity.z*dt,-PITCH.halfL+1.4,PITCH.halfL-1.4);
  if(mag>0.1)active.facing=Math.atan2(controls.x,controls.z);
- updateAi(s,dt);updateBall(s,dt);updateContacts(s,dt);checkGoal(s);
+ updateAi(s,dt);updateBall(s,dt);updateContacts(s,dt);updateAiPossession(s);updateDribble(s,dt);checkGoal(s);
  if(s.lastTouch!==null)s.stats.possession[s.lastTouch]+=dt;
 }
 export function formatClock(seconds:number):string{
