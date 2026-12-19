@@ -39,6 +39,10 @@ export function createInitialMatch(duration=180):MatchState{
     position:{...home},velocity:{x:0,z:0},home,facing:team===0?Math.PI:0,stamina:100});
   });
  }
+ // Place the selected attacker near the opening kickoff so the first touch is playable.
+ const kickoffPlayer=players[9];
+ kickoffPlayer.position={x:-2,z:-1.5};
+ kickoffPlayer.home={x:-2,z:-1.5};
  return {players,ball:{position:{x:0,z:0},height:0.22,velocity:{x:0,z:0},verticalVelocity:0},
   activePlayerId:9,phase:"live",time:0,duration,goalPause:0,
   stats:{goals:[0,0],shots:[0,0],passes:[0,0],saves:[0,0],possession:[0,0]},
