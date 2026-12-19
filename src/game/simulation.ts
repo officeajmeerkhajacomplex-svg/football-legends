@@ -70,6 +70,7 @@ export function applyCommand(s:MatchState,command:MatchCommand):void{
   return;
  }
  const hasControl=s.possessorId===player.id;
+ if(s.possessorId!==null&&!hasControl)return;
  if(distance>(hasControl?4.5:2.7)||s.ball.height>1.1)return;
  s.possessorId=null;
  let direction=normalize({x:-s.ball.position.x*0.12,z:1}),power=0;
@@ -137,6 +138,17 @@ function updateContacts(s:MatchState,dt:number):void{
  const b=s.ball;
  for(const p of s.players){
   const dx=b.position.x-p.position.x,dz=b.position.z-p.position.z,distance=Math.hypot(dx,dz);
+  if(p.role==="GK"&&distance<1.35&&b.height<2.55){
+   const headingToGoal=p.team===0?b.velocity.z< -0.4:b.velocity.z>0.4;
+   if(headingToGoal){
+    s.stats.saves[p.team]++;
+    b.velocity.x+=clamp(dx*2.4,-4,4);
+    b.velocity.z=p.team===0?Math.abs(b.velocity.z)*0.58+4.2:-(Math.abs(b.velocity.z)*0.58+4.2);
+    b.verticalVelocity=Math.max(2.2,Math.abs(b.verticalVelocity)*0.55);
+    s.possessorId=null;s.lastTouch=p.team;
+    continue;
+   }
+  }
   if(distance<0.86&&b.height<0.85){
    const speed=Math.hypot(b.velocity.x,b.velocity.z);
    if(s.possessorId===null&&speed<8.5){
@@ -152,7 +164,6 @@ function updateContacts(s:MatchState,dt:number):void{
   if(!owner||Math.hypot(b.position.x-owner.position.x,b.position.z-owner.position.z)>2.2||b.height>1.1)s.possessorId=null;
  }
 }
-
 function updateDribble(s:MatchState,dt:number):void{
  if(s.possessorId===null)return;
  const owner=s.players.find(p=>p.id===s.possessorId);
