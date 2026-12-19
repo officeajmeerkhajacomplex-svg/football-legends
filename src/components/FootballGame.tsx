@@ -63,7 +63,7 @@ export function FootballGame({onExit}:Props){
  },[]);
 
  const reset=()=>{
-  matchRef.current=createInitialMatch(180);pausedRef.current=false;
+  Object.assign(matchRef.current,createInitialMatch(180));pausedRef.current=false;
   keysRef.current.clear();commandsRef.current=[];
   setHud({home:0,away:0,clock:"00:00",phase:"live",active:"PLAYER 10",paused:false});
  };
