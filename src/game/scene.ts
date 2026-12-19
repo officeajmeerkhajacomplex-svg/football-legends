@@ -18,7 +18,7 @@ export interface SceneActors {
 function makeNumberTexture(scene:Scene,number:number):DynamicTexture{
  const texture=new DynamicTexture("shirt-number-"+number,{width:256,height:256},scene,true);
  texture.hasAlpha=true;
- const ctx=texture.getContext();
+ const ctx=texture.getContext() as unknown as CanvasRenderingContext2D;
  ctx.clearRect(0,0,256,256);
  ctx.font="900 156px Arial";
  ctx.textAlign="center";ctx.textBaseline="middle";
